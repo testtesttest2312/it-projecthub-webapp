@@ -13,6 +13,8 @@ import com.itprojecthub.backend.repository.TaskRepository;
 import com.itprojecthub.backend.repository.TenantRepository;
 import com.itprojecthub.backend.repository.UserRepository;
 import com.itprojecthub.backend.security.UserPrincipal;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -20,8 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 @Service
 public class SeedDataService {
@@ -33,6 +35,9 @@ public class SeedDataService {
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
     private final String demoPassword;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public SeedDataService(
         TenantRepository tenantRepository,
@@ -62,10 +67,18 @@ public class SeedDataService {
     @Transactional
     public AuthSessionDto resetDemoData(UserPrincipal principal) {
         taskRepository.deleteAllInBatch();
-        projectRepository.deleteAll();
+
+        List<Project> existingProjects = projectRepository.findAll();
+        for (Project project : existingProjects) {
+            project.getAssignedMembers().clear();
+        }
         projectRepository.flush();
+        projectRepository.deleteAllInBatch();
+
         userRepository.deleteAllInBatch();
         tenantRepository.deleteAllInBatch();
+        entityManager.flush();
+        entityManager.clear();
 
         seedInitialData();
 
@@ -84,25 +97,24 @@ public class SeedDataService {
         Instant baseTime = Instant.parse("2026-01-15T09:00:00Z");
         String passwordHash = passwordEncoder.encode(demoPassword);
 
-        // 2 Mandanten
-        Tenant nexum = new Tenant(
+        // 2 Mandanten zuerst speichern & flushen
+        Tenant nexum = tenantRepository.saveAndFlush(new Tenant(
             "tenant-nexum",
             "Nexum IT-Solutions GmbH",
             "nexum-it.de",
             baseTime
-        );
-        Tenant alpen = new Tenant(
+        ));
+        tenantRepository.saveAndFlush(new Tenant(
             "tenant-alpencloud",
             "AlpenCloud Systems AG",
             "alpencloud.de",
             baseTime.plusSeconds(3600)
-        );
-        tenantRepository.saveAll(List.of(nexum, alpen));
+        ));
 
-        // 1 Admin, 2 Projektleiter:innen, 4 Mitarbeitende
-        AppUser admin = new AppUser(
+        // 1 Admin, 2 Projektleiter:innen, 4 Mitarbeitende einzeln mit saveAndFlush speichern
+        userRepository.saveAndFlush(new AppUser(
             "usr-admin-1",
-            "tenant-nexum",
+            nexum.getId(),
             "Dr. Stefan Weber",
             "s.weber",
             "admin@it-projecthub.de",
@@ -111,10 +123,10 @@ public class SeedDataService {
             true,
             "IT-Operations & Governance Lead",
             baseTime
-        );
-        AppUser pm1 = new AppUser(
+        ));
+        AppUser pm1 = userRepository.saveAndFlush(new AppUser(
             "usr-pm-1",
-            "tenant-nexum",
+            nexum.getId(),
             "Katrin Hoffmann",
             "k.hoffmann",
             "k.hoffmann@it-projecthub.de",
@@ -123,10 +135,10 @@ public class SeedDataService {
             true,
             "Senior Projektleiterin Cloud & ERP",
             baseTime.plusSeconds(60)
-        );
-        AppUser pm2 = new AppUser(
+        ));
+        AppUser pm2 = userRepository.saveAndFlush(new AppUser(
             "usr-pm-2",
-            "tenant-nexum",
+            nexum.getId(),
             "Markus Lindner",
             "m.lindner",
             "m.lindner@it-projecthub.de",
@@ -135,10 +147,10 @@ public class SeedDataService {
             true,
             "Projektleiter Security & IAM",
             baseTime.plusSeconds(120)
-        );
-        AppUser emp1 = new AppUser(
+        ));
+        AppUser emp1 = userRepository.saveAndFlush(new AppUser(
             "usr-emp-1",
-            "tenant-nexum",
+            nexum.getId(),
             "Lena Fischer",
             "l.fischer",
             "l.fischer@it-projecthub.de",
@@ -147,10 +159,10 @@ public class SeedDataService {
             true,
             "Senior Backend-Entwicklerin (Java / Spring)",
             baseTime.plusSeconds(180)
-        );
-        AppUser emp2 = new AppUser(
+        ));
+        AppUser emp2 = userRepository.saveAndFlush(new AppUser(
             "usr-emp-2",
-            "tenant-nexum",
+            nexum.getId(),
             "Jonas Becker",
             "j.becker",
             "j.becker@it-projecthub.de",
@@ -159,10 +171,10 @@ public class SeedDataService {
             true,
             "Cloud & DevOps Engineer",
             baseTime.plusSeconds(240)
-        );
-        AppUser emp3 = new AppUser(
+        ));
+        AppUser emp3 = userRepository.saveAndFlush(new AppUser(
             "usr-emp-3",
-            "tenant-nexum",
+            nexum.getId(),
             "Sarah Wagner",
             "s.wagner",
             "s.wagner@it-projecthub.de",
@@ -171,10 +183,10 @@ public class SeedDataService {
             true,
             "Frontend-Architektin (React / TypeScript)",
             baseTime.plusSeconds(300)
-        );
-        AppUser emp4 = new AppUser(
+        ));
+        AppUser emp4 = userRepository.saveAndFlush(new AppUser(
             "usr-emp-4",
-            "tenant-nexum",
+            nexum.getId(),
             "Tim Neumann",
             "t.neumann",
             "t.neumann@it-projecthub.de",
@@ -183,13 +195,12 @@ public class SeedDataService {
             true,
             "IAM & Network Security Specialist",
             baseTime.plusSeconds(360)
-        );
-        userRepository.saveAll(List.of(admin, pm1, pm2, emp1, emp2, emp3, emp4));
+        ));
 
-        // 3 Kundenprojekte (davon 1 archiviert)
+        // 3 Kundenprojekte (davon 1 archiviert) mit verwalteten Benutzer-Referenzen speichern & flushen
         Project p1 = new Project(
             "prj-erp-cloud",
-            "tenant-nexum",
+            nexum.getId(),
             "Cloud-Migration & ERP-Anbindung",
             "Migration der produktiven Warenwirtschaft und Finanzbuchhaltung auf eine hochverfügbare Kubernetes-Plattform inklusive Schnittstellen-Refactoring.",
             "Südwest Logistik AG",
@@ -200,11 +211,12 @@ public class SeedDataService {
             Instant.parse("2026-12-10T14:30:00Z"),
             pm1
         );
-        p1.setAssignedMembers(Set.of(emp1, emp2, emp3));
+        p1.setAssignedMembers(new LinkedHashSet<>(List.of(emp1, emp2, emp3)));
+        p1 = projectRepository.saveAndFlush(p1);
 
         Project p2 = new Project(
             "prj-zero-trust",
-            "tenant-nexum",
+            nexum.getId(),
             "Zero-Trust Identity & SSO Rollout",
             "Einführung von OIDC/SAML2 Single Sign-On, Hardware-MFA und rollenbasierter Zugriffskontrolle für 650 interne und externe Arbeitsplätze.",
             "RheinMain MedTech GmbH",
@@ -215,11 +227,12 @@ public class SeedDataService {
             Instant.parse("2026-12-12T09:45:00Z"),
             pm2
         );
-        p2.setAssignedMembers(Set.of(emp1, emp4));
+        p2.setAssignedMembers(new LinkedHashSet<>(List.of(emp1, emp4)));
+        p2 = projectRepository.saveAndFlush(p2);
 
         Project p3 = new Project(
             "prj-legacy-api",
-            "tenant-nexum",
+            nexum.getId(),
             "Legacy-Portal Ablösung & API-Gateway",
             "Ablösung des monolithischen Kundenportals durch ein modulares React-Frontend und ein zentrales Spring Cloud API-Gateway mit OAuth2.",
             "Nordhafen Spedition GmbH",
@@ -230,104 +243,105 @@ public class SeedDataService {
             Instant.parse("2026-09-03T16:00:00Z"),
             pm1
         );
-        p3.setAssignedMembers(Set.of(emp2, emp3));
+        p3.setAssignedMembers(new LinkedHashSet<>(List.of(emp2, emp3)));
+        p3 = projectRepository.saveAndFlush(p3);
 
-        projectRepository.saveAll(List.of(p1, p2, p3));
-
-        // Aufgaben in unterschiedlichen Status
+        // Aufgaben in unterschiedlichen Status speichern & flushen
         List<Task> tasks = List.of(
             new Task(
-                "tsk-101", "tenant-nexum",
+                "tsk-101", nexum.getId(),
                 "PostgreSQL-Cluster mit Point-in-Time-Recovery aufsetzen",
                 "Bereitstellung des verwalteten Datenbankclusters in Frankfurt inklusive automatisierter täglicher Snapshots und Failover-Test.",
                 TaskStatus.ERLEDIGT, TaskPriority.HOCH, LocalDate.of(2026, 11, 15),
                 p1, emp2, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-102", "tenant-nexum",
+                "tsk-102", nexum.getId(),
                 "REST-Adapter für DATEV-Buchungsexport implementieren",
                 "Asynchroner Export-Service in Spring Boot mit idempotenter Auftragsverarbeitung und Fehlerprotokollierung.",
                 TaskStatus.ERLEDIGT, TaskPriority.KRITISCH, LocalDate.of(2026, 11, 30),
                 p1, emp1, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-103", "tenant-nexum",
+                "tsk-103", nexum.getId(),
                 "Mandantentrennung im Beleg-Upload-Service testen",
                 "Automatisierte Integrationstests für tenantId-Isolation über alle Storage-Buckets und API-Endpunkte hinweg.",
                 TaskStatus.IN_BEARBEITUNG, TaskPriority.KRITISCH, LocalDate.of(2026, 12, 22),
                 p1, emp1, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-104", "tenant-nexum",
+                "tsk-104", nexum.getId(),
                 "Lagerbestand-Dashboard mit Live-Filterung umsetzen",
                 "Tabellarische Bestandsansicht mit CSV-Export, Sortierung nach Lagerort und Schwellenwert-Warnungen.",
                 TaskStatus.IN_BEARBEITUNG, TaskPriority.MITTEL, LocalDate.of(2026, 12, 28),
                 p1, emp3, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-105", "tenant-nexum",
+                "tsk-105", nexum.getId(),
                 "Lasttest für Jahresabschluss-Batchlauf durchführen",
                 "Simulation von 50.000 Buchungssätzen pro Stunde unter produktionsnahen Netzwerkbedingungen.",
                 TaskStatus.OFFEN, TaskPriority.HOCH, LocalDate.of(2027, 1, 12),
                 p1, emp2, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-106", "tenant-nexum",
+                "tsk-106", nexum.getId(),
                 "Schulungsunterlagen für Key-User finalisieren",
                 "Praxisleitfaden für die Buchhaltungsabteilung inklusive Checkliste für den Go-Live-Tag.",
                 TaskStatus.OFFEN, TaskPriority.NIEDRIG, LocalDate.of(2027, 1, 25),
                 p1, emp3, emp3.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-201", "tenant-nexum",
+                "tsk-201", nexum.getId(),
                 "Keycloak-Realm und Active-Directory-Föderation einrichten",
                 "Anbindung des bestehenden LDAP-Verzeichnisses via LDAPS inklusive Gruppen-Synchronisation für Fachabteilungen.",
                 TaskStatus.ERLEDIGT, TaskPriority.KRITISCH, LocalDate.of(2026, 11, 20),
                 p2, emp4, pm2.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-202", "tenant-nexum",
+                "tsk-202", nexum.getId(),
                 "Spring Security Resource-Server für Klinik-Apps konfigurieren",
                 "JWT-Signaturprüfung und feingranulare RBAC-Scopes für das Patienten- und Geräteportal.",
                 TaskStatus.IN_BEARBEITUNG, TaskPriority.HOCH, LocalDate.of(2026, 12, 20),
                 p2, emp1, pm2.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-203", "tenant-nexum",
+                "tsk-203", nexum.getId(),
                 "FIDO2-Hardware-Token-Rollout für Pilotgruppe vorbereiten",
                 "Ausgabe und Registrierung von 40 Security-Keys für die IT-Administration und Geschäftsführung.",
                 TaskStatus.OFFEN, TaskPriority.HOCH, LocalDate.of(2027, 1, 8),
                 p2, emp4, pm2.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-204", "tenant-nexum",
+                "tsk-204", nexum.getId(),
                 "Notfall-Break-Glass-Zugang dokumentieren",
                 "Revisionssicheres Verfahren für den physischen Notfallzugriff bei Ausfall des Identity-Providers.",
                 TaskStatus.OFFEN, TaskPriority.MITTEL, LocalDate.of(2027, 1, 19),
                 p2, emp1, emp1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-301", "tenant-nexum",
+                "tsk-301", nexum.getId(),
                 "Routing-Regeln und Rate-Limiting im API-Gateway definieren",
                 "Konfiguration der Gateway-Routen sowie Schutzmechanismen gegen Lastspitzen auf öffentlichen Endpunkten.",
                 TaskStatus.ERLEDIGT, TaskPriority.HOCH, LocalDate.of(2026, 6, 15),
                 p3, emp2, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-302", "tenant-nexum",
+                "tsk-302", nexum.getId(),
                 "Sendungsstatus-Übersicht in React barrierefrei umsetzen",
                 "Umsetzung nach WCAG 2.1 AA inklusive Tastaturnavigation und druckoptimierter Lieferscheinansicht.",
                 TaskStatus.ERLEDIGT, TaskPriority.MITTEL, LocalDate.of(2026, 7, 20),
                 p3, emp3, pm1.getId(), baseTime, baseTime
             ),
             new Task(
-                "tsk-303", "tenant-nexum",
+                "tsk-303", nexum.getId(),
                 "Abnahmeprotokoll und Betriebsübergabe an Kunden-IT",
                 "Finale Übergabe der Betriebshandbücher, Runbooks und Monitoring-Dashboards.",
                 TaskStatus.ERLEDIGT, TaskPriority.NIEDRIG, LocalDate.of(2026, 8, 28),
                 p3, emp2, pm1.getId(), baseTime, baseTime
             )
         );
-        taskRepository.saveAll(tasks);
+        for (Task task : tasks) {
+            taskRepository.saveAndFlush(task);
+        }
     }
 }
