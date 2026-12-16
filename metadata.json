@@ -1,0 +1,6 @@
+{
+  "name": "IT-ProjectHub",
+  "description": "Mandantenfähiges Projekt- und Aufgabenmanagementsystem für mittelständische IT-Dienstleister mit rollenbasierter Zugriffskontrolle, Kanban-Board und Benutzerverwaltung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
