@@ -1,5 +1,14 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Briefcase, Building2, Lock, Mail, ShieldCheck, Users } from 'lucide-react';
+import {
+  ArrowRight,
+  Briefcase,
+  Building2,
+  Lock,
+  Mail,
+  RotateCcw,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../services/api';
 import type { Role } from '../types/dto';
@@ -37,11 +46,12 @@ const DEMO_ACCOUNTS: DemoAccountOption[] = [
 ];
 
 export function LoginPage() {
-  const { login, loginDemo } = useAuth();
+  const { login, loginDemo, resetDemoData } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -225,12 +235,30 @@ export function LoginPage() {
 
             {/* 1-Click Demo Logins */}
             <div className="mt-7 pt-6 border-t border-slate-200">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
                   1-Klick-Demo-Login (Berechtigungstest)
                 </span>
-                <span className="text-xs font-mono text-slate-400">Passwort: demo1234</span>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-mono text-slate-400">Passwort: demo1234</span>
+                  <button
+                    type="button"
+                    disabled={resettingDemo}
+                    onClick={async () => {
+                      setResettingDemo(true);
+                      try {
+                        await resetDemoData();
+                      } finally {
+                        setResettingDemo(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-blue-700 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>{resettingDemo ? 'Setzt zurück…' : 'Demo zurücksetzen'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2">

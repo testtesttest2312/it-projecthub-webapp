@@ -1390,6 +1390,11 @@ export const apiService = {
   // System / Demo-Reset (/api/demo/reset)
   // ---------------------------------------------------------------------------
   async resetDemoData(): Promise<AuthSessionDto | null> {
+    if (!inMemorySession) {
+      const session = localApi.resetDemoData();
+      inMemorySession = session;
+      return session;
+    }
     backendOffline = false;
     return withFallback(
       async () => {

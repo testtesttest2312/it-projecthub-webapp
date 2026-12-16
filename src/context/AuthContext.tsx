@@ -82,9 +82,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [showToast]);
 
   const resetDemoData = useCallback(async () => {
-    const updatedSession = await apiService.resetDemoData();
-    setSession(updatedSession);
-    showToast('Alle Beispieldaten wurden auf den Ausgangszustand zurückgesetzt.', 'success');
+    try {
+      const updatedSession = await apiService.resetDemoData();
+      setSession(updatedSession);
+      showToast('Alle Beispieldaten wurden auf den Ausgangszustand zurückgesetzt.', 'success');
+    } catch (err) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : 'Beispieldaten konnten nicht zurückgesetzt werden.';
+      showToast(message, 'error');
+      throw err;
+    }
   }, [showToast]);
 
   return (
