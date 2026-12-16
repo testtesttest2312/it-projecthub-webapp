@@ -280,11 +280,11 @@ function getAuthenticatedRecord(db: SeedDatabaseState): StoredUserRecord {
 }
 
 function canViewProject(user: UserDto, project: ProjectDto): boolean {
-  if (user.role === 'ADMIN') {
-    return true;
-  }
   if (project.tenantId !== user.tenantId) {
     return false;
+  }
+  if (user.role === 'ADMIN') {
+    return true;
   }
   if (user.role === 'PROJECT_MANAGER') {
     return project.managerId === user.id || project.memberIds.includes(user.id);
@@ -404,9 +404,6 @@ const localApi = {
   getTenants(): TenantDto[] {
     const db = readDatabase();
     const user = getAuthenticatedRecord(db);
-    if (user.role === 'ADMIN') {
-      return [...db.tenants];
-    }
     return db.tenants.filter((t) => t.id === user.tenantId);
   },
 
@@ -793,9 +790,6 @@ const localApi = {
   getUsers(): UserDto[] {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
-    if (user.role === 'ADMIN') {
-      return db.users.map(toUserDto);
-    }
     return db.users.filter((u) => u.tenantId === user.tenantId).map(toUserDto);
   },
 
@@ -846,7 +840,16 @@ const localApi = {
       );
     }
 
-    const tenantExists = db.tenants.some((t) => t.id === dto.tenantId);
+    const targetTenantId = dto.tenantId?.trim() || currentUser.tenantId;
+    if (targetTenantId !== currentUser.tenantId) {
+      throw new ApiError(
+        403,
+        'CROSS_TENANT_FORBIDDEN',
+        'Zugriff verweigert: Mandantenübergreifendes Anlegen von Konten ist nicht zulässig.',
+      );
+    }
+
+    const tenantExists = db.tenants.some((t) => t.id === targetTenantId);
     if (!tenantExists) {
       throw new ApiError(400, 'INVALID_TENANT', 'Der ausgewählte Mandant existiert nicht.');
     }
@@ -884,6 +887,21 @@ const localApi = {
     const index = db.users.findIndex((u) => u.id === userId);
     if (index === -1) {
       throw new ApiError(404, 'USER_NOT_FOUND', 'Benutzerkonto wurde nicht gefunden.');
+    }
+    if (db.users[index].tenantId !== currentUser.tenantId) {
+      throw new ApiError(
+        403,
+        'CROSS_TENANT_FORBIDDEN',
+        'Zugriff verweigert: Mandantenübergreifende Bearbeitung ist nicht zulässig.',
+      );
+    }
+    const targetTenantId = dto.tenantId?.trim() || db.users[index].tenantId;
+    if (targetTenantId !== currentUser.tenantId) {
+      throw new ApiError(
+        403,
+        'CROSS_TENANT_FORBIDDEN',
+        'Zugriff verweigert: Mandantenübergreifende Verschiebung ist nicht zulässig.',
+      );
     }
 
     if (userId === currentUser.id && !dto.active) {
@@ -961,6 +979,13 @@ const localApi = {
     const index = db.users.findIndex((u) => u.id === userId);
     if (index === -1) {
       throw new ApiError(404, 'USER_NOT_FOUND', 'Benutzerkonto wurde nicht gefunden.');
+    }
+    if (db.users[index].tenantId !== currentUser.tenantId) {
+      throw new ApiError(
+        403,
+        'CROSS_TENANT_FORBIDDEN',
+        'Zugriff verweigert: Mandantenübergreifende Bearbeitung ist nicht zulässig.',
+      );
     }
     if (userId === currentUser.id) {
       throw new ApiError(

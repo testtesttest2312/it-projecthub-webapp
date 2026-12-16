@@ -55,7 +55,7 @@ Jeder Datensatz (`AppUser`, `Project`, `Task`) besitzt eine `tenantId` zur strik
 
 | Rolle | Bezeichnung | Berechtigungen |
 | :--- | :--- | :--- |
-| **`ADMIN`** | Administrator:in | Benutzerkonten anlegen, bearbeiten, aktivieren/deaktivieren, Rollen (`ADMIN`, `PROJECT_MANAGER`, `EMPLOYEE`) sowie Mandanten zuweisen; Einsicht in alle Projekte und die Benutzerverwaltung (`/api/users`). |
+| **`ADMIN`** | Administrator:in | Benutzerkonten im eigenen Mandanten anlegen, bearbeiten, aktivieren/deaktivieren und Rollen (`ADMIN`, `PROJECT_MANAGER`, `EMPLOYEE`) zuweisen; Einsicht in alle Projekte des Mandanten und die Benutzerverwaltung (`/api/users`). |
 | **`PROJECT_MANAGER`** | Projektleiter:in | Neue Kundenprojekte anlegen, bestehende Projekte bearbeiten und archivieren, Projektteams zuweisen/entfernen, Projektfortschritt einsehen und Aufgaben steuern. |
 | **`EMPLOYEE`** | Mitarbeitende | Sieht ausschließlich Projekte, denen das Konto zugeordnet ist; kann in diesen Projekten Aufgaben anlegen, bearbeiten und den Status zwischen `OFFEN`, `IN_BEARBEITUNG` und `ERLEDIGT` wechseln. |
 

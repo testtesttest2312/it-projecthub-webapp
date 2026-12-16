@@ -62,6 +62,14 @@ public class UserService {
             ? principal.getTenantId()
             : dto.tenantId().trim();
 
+        if (!targetTenantId.equals(principal.getTenantId())) {
+            throw new ApiException(
+                HttpStatus.FORBIDDEN,
+                "CROSS_TENANT_FORBIDDEN",
+                "Zugriff verweigert: Mandantenübergreifendes Anlegen von Konten ist nicht zulässig."
+            );
+        }
+
         if (!tenantRepository.existsById(targetTenantId)) {
             throw new ApiException(
                 HttpStatus.BAD_REQUEST,
@@ -145,6 +153,14 @@ public class UserService {
         String targetTenantId = (dto.tenantId() == null || dto.tenantId().isBlank())
             ? existing.getTenantId()
             : dto.tenantId().trim();
+
+        if (!targetTenantId.equals(principal.getTenantId())) {
+            throw new ApiException(
+                HttpStatus.FORBIDDEN,
+                "CROSS_TENANT_FORBIDDEN",
+                "Zugriff verweigert: Mandantenübergreifende Verschiebung ist nicht zulässig."
+            );
+        }
 
         if (!tenantRepository.existsById(targetTenantId)) {
             throw new ApiException(
