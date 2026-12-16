@@ -120,10 +120,10 @@ export function createSeedData(): SeedDatabaseState {
     {
       id: 'prj-erp-cloud',
       tenantId: 'tenant-nexum',
-      title: 'ERP-Cloud-Migration Phase II',
+      title: 'Cloud-Migration & ERP-Anbindung',
       description:
         'Migration der produktiven Warenwirtschaft und Finanzbuchhaltung auf eine hochverfügbare Kubernetes-Plattform inklusive Schnittstellen-Refactoring.',
-      customerName: 'Bauer Maschinenbau AG',
+      customerName: 'Südwest Logistik AG',
       status: 'AKTIV',
       managerId: 'usr-pm-1',
       memberIds: ['usr-emp-1', 'usr-emp-2', 'usr-emp-3'],
@@ -153,7 +153,7 @@ export function createSeedData(): SeedDatabaseState {
       title: 'Legacy-Portal Ablösung & API-Gateway',
       description:
         'Ablösung des monolithischen Kundenportals durch ein modulares React-Frontend und ein zentrales Spring Cloud API-Gateway mit OAuth2.',
-      customerName: 'Südwest Logistik SE',
+      customerName: 'Nordhafen Spedition GmbH',
       status: 'ARCHIVIERT',
       managerId: 'usr-pm-1',
       memberIds: ['usr-emp-2', 'usr-emp-3'],
@@ -166,7 +166,7 @@ export function createSeedData(): SeedDatabaseState {
 
   // Mehrere Aufgaben in unterschiedlichen Status
   const tasks: TaskDto[] = [
-    // Projekt 1: ERP-Cloud-Migration Phase II (6 Aufgaben: 2 Erledigt, 2 In Bearbeitung, 2 Offen)
+    // Projekt 1: Cloud-Migration & ERP-Anbindung (6 Aufgaben: 2 Erledigt, 2 In Bearbeitung, 2 Offen)
     {
       id: 'tsk-101',
       tenantId: 'tenant-nexum',

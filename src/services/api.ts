@@ -17,6 +17,12 @@ import type {
 } from '../types/dto';
 import { createSeedData, type SeedDatabaseState, type StoredUserRecord } from './seedData';
 
+const API_BASE_URL = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://localhost:8080/api'
+).replace(/\/+$/, '');
+const FORCE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
+const REQUEST_TIMEOUT_MS = 2500;
+
 const STORAGE_DB_KEY = 'it_projecthub_db_v1';
 const STORAGE_SESSION_KEY = 'it_projecthub_session_v1';
 
@@ -32,11 +38,181 @@ export class ApiError extends Error {
   }
 }
 
+class BackendUnreachableError extends Error {
+  constructor(cause?: unknown) {
+    super('Backend server unreachable');
+    this.name = 'BackendUnreachableError';
+    if (cause) {
+      this.cause = cause;
+    }
+  }
+}
+
 interface StoredSessionPayload {
   token: string;
   userId: string;
 }
 
+// In-memory session state for HTTP Bearer + X-Role / X-Tenant-Id API mode
+let inMemorySession: AuthSessionDto | null = null;
+let backendOffline = false;
+
+function buildApiHeaders(hasBody: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (hasBody) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (inMemorySession) {
+    if (inMemorySession.token) {
+      headers['Authorization'] = `Bearer ${inMemorySession.token}`;
+    }
+    headers['X-Role'] = inMemorySession.user.role;
+    headers['X-Tenant-Id'] = inMemorySession.user.tenantId;
+    headers['X-User-Id'] = inMemorySession.user.id;
+  }
+  return headers;
+}
+
+async function fetchJson<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    body?: unknown;
+  } = {},
+): Promise<T> {
+  if (FORCE_MOCK || backendOffline) {
+    throw new BackendUnreachableError();
+  }
+
+  const method = options.method ?? 'GET';
+  const hasBody = options.body !== undefined;
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: buildApiHeaders(hasBody),
+      body: hasBody ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    backendOffline = true;
+    throw new BackendUnreachableError(err);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    let message = `HTTP-Fehler ${response.status}`;
+    let code = `HTTP_${response.status}`;
+    try {
+      const errPayload = (await response.json()) as {
+        message?: string;
+        code?: string;
+        error?: string;
+      };
+      if (errPayload.message) message = errPayload.message;
+      if (errPayload.code) code = errPayload.code;
+    } catch {
+      // Response body is not JSON
+    }
+    throw new ApiError(response.status, code, message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
+}
+
+async function withFallback<T>(
+  remoteCall: () => Promise<T>,
+  localFallback: () => Promise<T> | T,
+): Promise<T> {
+  try {
+    return await remoteCall();
+  } catch (err) {
+    if (err instanceof BackendUnreachableError) {
+      return await localFallback();
+    }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DTO Normalization (supports both minimal & extended Spring Boot DTOs)
+// ---------------------------------------------------------------------------
+function normalizeUser(raw: Partial<UserDto> & { name?: string }): UserDto {
+  const email = raw.email ?? '';
+  const displayName = raw.fullName ?? raw.name ?? email;
+  return {
+    id: raw.id ?? '',
+    tenantId: raw.tenantId ?? 'tenant-nexum',
+    fullName: displayName,
+    email,
+    username: raw.username ?? (email.includes('@') ? email.split('@')[0] : displayName),
+    role: raw.role ?? 'EMPLOYEE',
+    active: raw.active ?? true,
+    jobTitle: raw.jobTitle ?? '',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+  };
+}
+
+function normalizeProject(raw: Partial<ProjectDto> & { archived?: boolean }): ProjectDto {
+  const status = raw.status ?? (raw.archived ? 'ARCHIVIERT' : 'AKTIV');
+  return {
+    id: raw.id ?? '',
+    tenantId: raw.tenantId ?? 'tenant-nexum',
+    title: raw.title ?? '',
+    description: raw.description ?? '',
+    customerName: raw.customerName ?? '',
+    status,
+    managerId: raw.managerId ?? '',
+    memberIds: Array.isArray(raw.memberIds) ? raw.memberIds : [],
+    startDate: raw.startDate ?? '',
+    targetDate: raw.targetDate ?? '',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? new Date().toISOString(),
+  };
+}
+
+function normalizeTask(raw: Partial<TaskDto>): TaskDto {
+  return {
+    id: raw.id ?? '',
+    tenantId: raw.tenantId ?? 'tenant-nexum',
+    projectId: raw.projectId ?? '',
+    title: raw.title ?? '',
+    description: raw.description ?? '',
+    priority: raw.priority ?? 'MITTEL',
+    status: raw.status ?? 'OFFEN',
+    dueDate: raw.dueDate ?? '',
+    assigneeId: raw.assigneeId ?? null,
+    createdById: raw.createdById ?? '',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+    updatedAt: raw.updatedAt ?? new Date().toISOString(),
+  };
+}
+
+function normalizeSession(raw: AuthSessionDto): AuthSessionDto {
+  return {
+    token: raw.token,
+    user: normalizeUser(raw.user),
+    tenant: raw.tenant,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// localStorage Fallback Persistence
+// ---------------------------------------------------------------------------
 function readDatabase(): SeedDatabaseState {
   const raw = localStorage.getItem(STORAGE_DB_KEY);
   if (!raw) {
@@ -141,16 +317,8 @@ function validateEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
-/**
- * Zentrale API-Service-Schicht (/src/services/api.ts)
- * Kapselt alle Datenzugriffe über typisierte JSON-DTOs und RBAC-Prüfungen.
- * Kann direkt durch fetch()-Aufrufe gegen ein Spring Boot REST-Backend ersetzt werden.
- */
-export const apiService = {
-  // ---------------------------------------------------------------------------
-  // Authentifizierung (/api/v1/auth/*)
-  // ---------------------------------------------------------------------------
-  async login(request: LoginRequestDto): Promise<AuthSessionDto> {
+const localApi = {
+  login(request: LoginRequestDto): AuthSessionDto {
     const db = readDatabase();
     const identifier = request.identifier.trim().toLowerCase();
     const password = request.password;
@@ -195,7 +363,7 @@ export const apiService = {
     };
   },
 
-  async loginDemo(role: Role): Promise<AuthSessionDto> {
+  loginDemo(role: Role): AuthSessionDto {
     const db = readDatabase();
     const targetUser = db.users.find((u) => u.role === role && u.active);
     if (!targetUser) {
@@ -205,10 +373,10 @@ export const apiService = {
         'Für diese Rolle ist aktuell kein aktives Demo-Konto verfügbar. Nutzen Sie "Daten zurücksetzen".',
       );
     }
-    return this.login({ identifier: targetUser.email, password: targetUser.password });
+    return localApi.login({ identifier: targetUser.email, password: targetUser.password });
   },
 
-  async getCurrentSession(): Promise<AuthSessionDto | null> {
+  getCurrentSession(): AuthSessionDto | null {
     const rawSession = localStorage.getItem(STORAGE_SESSION_KEY);
     if (!rawSession) {
       return null;
@@ -229,14 +397,11 @@ export const apiService = {
     }
   },
 
-  async logout(): Promise<void> {
+  logout(): void {
     localStorage.removeItem(STORAGE_SESSION_KEY);
   },
 
-  // ---------------------------------------------------------------------------
-  // Mandanten (/api/v1/tenants)
-  // ---------------------------------------------------------------------------
-  async getTenants(): Promise<TenantDto[]> {
+  getTenants(): TenantDto[] {
     const db = readDatabase();
     const user = getAuthenticatedRecord(db);
     if (user.role === 'ADMIN') {
@@ -245,15 +410,11 @@ export const apiService = {
     return db.tenants.filter((t) => t.id === user.tenantId);
   },
 
-  // ---------------------------------------------------------------------------
-  // Projekte (/api/v1/projects)
-  // ---------------------------------------------------------------------------
-  async getProjects(): Promise<ProjectDto[]> {
+  getProjects(): ProjectDto[] {
     const db = readDatabase();
-    const user = getAuthenticatedRecord(db);
-    const userDto = toUserDto(user);
+    const user = toUserDto(getAuthenticatedRecord(db));
     return db.projects
-      .filter((p) => canViewProject(userDto, p))
+      .filter((p) => canViewProject(user, p))
       .sort((a, b) => {
         if (a.status !== b.status) {
           return a.status === 'AKTIV' ? -1 : 1;
@@ -262,7 +423,7 @@ export const apiService = {
       });
   },
 
-  async getProjectById(projectId: string): Promise<ProjectDto> {
+  getProjectById(projectId: string): ProjectDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const project = db.projects.find((p) => p.id === projectId);
@@ -279,7 +440,7 @@ export const apiService = {
     return { ...project };
   },
 
-  async createProject(dto: ProjectCreateRequestDto): Promise<ProjectDto> {
+  createProject(dto: ProjectCreateRequestDto): ProjectDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
 
@@ -324,7 +485,7 @@ export const apiService = {
     return { ...newProject };
   },
 
-  async updateProject(projectId: string, dto: ProjectUpdateRequestDto): Promise<ProjectDto> {
+  updateProject(projectId: string, dto: ProjectUpdateRequestDto): ProjectDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.projects.findIndex((p) => p.id === projectId);
@@ -370,10 +531,7 @@ export const apiService = {
     return { ...updated };
   },
 
-  async setProjectArchiveStatus(
-    projectId: string,
-    status: 'AKTIV' | 'ARCHIVIERT',
-  ): Promise<ProjectDto> {
+  setProjectArchiveStatus(projectId: string, status: 'AKTIV' | 'ARCHIVIERT'): ProjectDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.projects.findIndex((p) => p.id === projectId);
@@ -400,7 +558,7 @@ export const apiService = {
     return { ...updated };
   },
 
-  async updateProjectMembers(projectId: string, memberIds: string[]): Promise<ProjectDto> {
+  updateProjectMembers(projectId: string, memberIds: string[]): ProjectDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.projects.findIndex((p) => p.id === projectId);
@@ -435,10 +593,7 @@ export const apiService = {
     return { ...updated };
   },
 
-  // ---------------------------------------------------------------------------
-  // Aufgaben (/api/v1/tasks)
-  // ---------------------------------------------------------------------------
-  async getAllAccessibleTasks(): Promise<TaskDto[]> {
+  getAllAccessibleTasks(): TaskDto[] {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const visibleProjectIds = new Set(
@@ -447,7 +602,7 @@ export const apiService = {
     return db.tasks.filter((t) => visibleProjectIds.has(t.projectId));
   },
 
-  async getTasksByProject(projectId: string): Promise<TaskDto[]> {
+  getTasksByProject(projectId: string): TaskDto[] {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const project = db.projects.find((p) => p.id === projectId);
@@ -466,7 +621,7 @@ export const apiService = {
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   },
 
-  async createTask(dto: TaskCreateRequestDto): Promise<TaskDto> {
+  createTask(dto: TaskCreateRequestDto): TaskDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const project = db.projects.find((p) => p.id === dto.projectId);
@@ -516,7 +671,7 @@ export const apiService = {
     return { ...newTask };
   },
 
-  async updateTask(taskId: string, dto: TaskUpdateRequestDto): Promise<TaskDto> {
+  updateTask(taskId: string, dto: TaskUpdateRequestDto): TaskDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.tasks.findIndex((t) => t.id === taskId);
@@ -565,7 +720,7 @@ export const apiService = {
     return { ...updated };
   },
 
-  async updateTaskStatus(taskId: string, status: TaskStatus): Promise<TaskDto> {
+  updateTaskStatus(taskId: string, status: TaskStatus): TaskDto {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.tasks.findIndex((t) => t.id === taskId);
@@ -603,7 +758,7 @@ export const apiService = {
     return { ...updated };
   },
 
-  async deleteTask(taskId: string): Promise<void> {
+  deleteTask(taskId: string): void {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     const index = db.tasks.findIndex((t) => t.id === taskId);
@@ -635,10 +790,7 @@ export const apiService = {
     writeDatabase(db);
   },
 
-  // ---------------------------------------------------------------------------
-  // Benutzer- & Rollenverwaltung (/api/v1/users)
-  // ---------------------------------------------------------------------------
-  async getUsers(): Promise<UserDto[]> {
+  getUsers(): UserDto[] {
     const db = readDatabase();
     const user = toUserDto(getAuthenticatedRecord(db));
     if (user.role === 'ADMIN') {
@@ -647,7 +799,7 @@ export const apiService = {
     return db.users.filter((u) => u.tenantId === user.tenantId).map(toUserDto);
   },
 
-  async createUser(dto: UserCreateRequestDto): Promise<UserDto> {
+  createUser(dto: UserCreateRequestDto): UserDto {
     const db = readDatabase();
     const currentUser = toUserDto(getAuthenticatedRecord(db));
 
@@ -717,7 +869,7 @@ export const apiService = {
     return toUserDto(newRecord);
   },
 
-  async updateUser(userId: string, dto: UserUpdateRequestDto): Promise<UserDto> {
+  updateUser(userId: string, dto: UserUpdateRequestDto): UserDto {
     const db = readDatabase();
     const currentUser = toUserDto(getAuthenticatedRecord(db));
 
@@ -794,7 +946,7 @@ export const apiService = {
     return toUserDto(updated);
   },
 
-  async toggleUserActive(userId: string): Promise<UserDto> {
+  toggleUserActive(userId: string): UserDto {
     const db = readDatabase();
     const currentUser = toUserDto(getAuthenticatedRecord(db));
 
@@ -827,11 +979,8 @@ export const apiService = {
     return toUserDto(updated);
   },
 
-  // ---------------------------------------------------------------------------
-  // System / Demo-Reset
-  // ---------------------------------------------------------------------------
-  async resetDemoData(): Promise<AuthSessionDto | null> {
-    const currentSession = await this.getCurrentSession();
+  resetDemoData(): AuthSessionDto | null {
+    const currentSession = localApi.getCurrentSession();
     const freshDb = createSeedData();
     writeDatabase(freshDb);
 
@@ -839,7 +988,6 @@ export const apiService = {
       return null;
     }
 
-    // Re-bind session if the user exists in seed data, otherwise fall back to matching role
     const seedUser =
       freshDb.users.find((u) => u.id === currentSession.user.id) ??
       freshDb.users.find((u) => u.role === currentSession.user.role) ??
@@ -857,6 +1005,386 @@ export const apiService = {
       user: toUserDto(seedUser),
       tenant,
     };
+  },
+};
+
+/**
+ * Zentrale API-Service-Schicht (/src/services/api.ts)
+ * Führt standardmäßig HTTP-fetch()-Aufrufe gegen http://localhost:8080/api
+ * (inkl. X-Role, X-Tenant-Id & Bearer-Token) aus und schaltet automatisch auf
+ * localStorage-Persistenz zurück, sobald das Backend nicht erreichbar ist
+ * oder VITE_USE_MOCK=true gesetzt wurde.
+ */
+export const apiService = {
+  // ---------------------------------------------------------------------------
+  // Authentifizierung (/api/auth/*)
+  // ---------------------------------------------------------------------------
+  async login(request: LoginRequestDto): Promise<AuthSessionDto> {
+    backendOffline = false;
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<AuthSessionDto>('/auth/login', {
+          method: 'POST',
+          body: request,
+        });
+        const session = normalizeSession(raw);
+        inMemorySession = session;
+        return session;
+      },
+      () => {
+        const session = localApi.login(request);
+        inMemorySession = session;
+        return session;
+      },
+    );
+  },
+
+  async loginDemo(role: Role): Promise<AuthSessionDto> {
+    backendOffline = false;
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<AuthSessionDto>('/auth/demo', {
+          method: 'POST',
+          body: { role },
+        });
+        const session = normalizeSession(raw);
+        inMemorySession = session;
+        return session;
+      },
+      () => {
+        const session = localApi.loginDemo(role);
+        inMemorySession = session;
+        return session;
+      },
+    );
+  },
+
+  async getCurrentSession(): Promise<AuthSessionDto | null> {
+    if (inMemorySession) {
+      return withFallback(
+        async () => {
+          const raw = await fetchJson<AuthSessionDto>('/auth/me');
+          const session = normalizeSession(raw);
+          inMemorySession = session;
+          return session;
+        },
+        () => {
+          const session = localApi.getCurrentSession();
+          inMemorySession = session;
+          return session;
+        },
+      );
+    }
+    const localSession = localApi.getCurrentSession();
+    inMemorySession = localSession;
+    return localSession;
+  },
+
+  async logout(): Promise<void> {
+    inMemorySession = null;
+    localApi.logout();
+  },
+
+  // ---------------------------------------------------------------------------
+  // Mandanten (/api/tenants)
+  // ---------------------------------------------------------------------------
+  async getTenants(): Promise<TenantDto[]> {
+    return withFallback(
+      () => fetchJson<TenantDto[]>('/tenants'),
+      () => localApi.getTenants(),
+    );
+  },
+
+  // ---------------------------------------------------------------------------
+  // Projekte (/api/projects)
+  // ---------------------------------------------------------------------------
+  async getProjects(): Promise<ProjectDto[]> {
+    return withFallback(
+      async () => {
+        const list = await fetchJson<Array<Partial<ProjectDto> & { archived?: boolean }>>(
+          '/projects',
+        );
+        return list.map(normalizeProject);
+      },
+      () => localApi.getProjects(),
+    );
+  },
+
+  async getProjectById(projectId: string): Promise<ProjectDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<ProjectDto> & { archived?: boolean }>(
+          `/projects/${encodeURIComponent(projectId)}`,
+        );
+        return normalizeProject(raw);
+      },
+      () => localApi.getProjectById(projectId),
+    );
+  },
+
+  async createProject(dto: ProjectCreateRequestDto): Promise<ProjectDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<ProjectDto> & { archived?: boolean }>('/projects', {
+          method: 'POST',
+          body: {
+            ...dto,
+            managerId: inMemorySession?.user.id,
+            archived: false,
+          },
+        });
+        return normalizeProject(raw);
+      },
+      () => localApi.createProject(dto),
+    );
+  },
+
+  async updateProject(projectId: string, dto: ProjectUpdateRequestDto): Promise<ProjectDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<ProjectDto> & { archived?: boolean }>(
+          `/projects/${encodeURIComponent(projectId)}`,
+          {
+            method: 'PUT',
+            body: {
+              ...dto,
+              archived: dto.status === 'ARCHIVIERT',
+            },
+          },
+        );
+        return normalizeProject(raw);
+      },
+      () => localApi.updateProject(projectId, dto),
+    );
+  },
+
+  async setProjectArchiveStatus(
+    projectId: string,
+    status: 'AKTIV' | 'ARCHIVIERT',
+  ): Promise<ProjectDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<ProjectDto> & { archived?: boolean }>(
+          `/projects/${encodeURIComponent(projectId)}/archive`,
+          {
+            method: 'PATCH',
+            body: { archived: status === 'ARCHIVIERT' },
+          },
+        );
+        return normalizeProject(raw);
+      },
+      () => localApi.setProjectArchiveStatus(projectId, status),
+    );
+  },
+
+  async updateProjectMembers(projectId: string, memberIds: string[]): Promise<ProjectDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<ProjectDto> & { archived?: boolean }>(
+          `/projects/${encodeURIComponent(projectId)}/members`,
+          {
+            method: 'PUT',
+            body: { memberIds },
+          },
+        );
+        return normalizeProject(raw);
+      },
+      () => localApi.updateProjectMembers(projectId, memberIds),
+    );
+  },
+
+  // ---------------------------------------------------------------------------
+  // Aufgaben (/api/projects/{projectId}/tasks & /api/tasks/{id})
+  // ---------------------------------------------------------------------------
+  async getAllAccessibleTasks(): Promise<TaskDto[]> {
+    return withFallback(
+      async () => {
+        try {
+          const list = await fetchJson<Array<Partial<TaskDto>>>('/tasks');
+          return list.map(normalizeTask);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            const projects = await fetchJson<Array<Partial<ProjectDto>>>('/projects');
+            const nested = await Promise.all(
+              projects.map((p) =>
+                p.id
+                  ? fetchJson<Array<Partial<TaskDto>>>(
+                      `/projects/${encodeURIComponent(p.id)}/tasks`,
+                    )
+                  : Promise.resolve([]),
+              ),
+            );
+            return nested.flat().map(normalizeTask);
+          }
+          throw err;
+        }
+      },
+      () => localApi.getAllAccessibleTasks(),
+    );
+  },
+
+  async getTasksByProject(projectId: string): Promise<TaskDto[]> {
+    return withFallback(
+      async () => {
+        const list = await fetchJson<Array<Partial<TaskDto>>>(
+          `/projects/${encodeURIComponent(projectId)}/tasks`,
+        );
+        return list.map(normalizeTask);
+      },
+      () => localApi.getTasksByProject(projectId),
+    );
+  },
+
+  async createTask(dto: TaskCreateRequestDto): Promise<TaskDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<TaskDto>>(
+          `/projects/${encodeURIComponent(dto.projectId)}/tasks`,
+          {
+            method: 'POST',
+            body: dto,
+          },
+        );
+        return normalizeTask(raw);
+      },
+      () => localApi.createTask(dto),
+    );
+  },
+
+  async updateTask(taskId: string, dto: TaskUpdateRequestDto): Promise<TaskDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<TaskDto>>(`/tasks/${encodeURIComponent(taskId)}`, {
+          method: 'PUT',
+          body: dto,
+        });
+        return normalizeTask(raw);
+      },
+      () => localApi.updateTask(taskId, dto),
+    );
+  },
+
+  async updateTaskStatus(taskId: string, status: TaskStatus): Promise<TaskDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<TaskDto>>(
+          `/tasks/${encodeURIComponent(taskId)}/status`,
+          {
+            method: 'PATCH',
+            body: { status },
+          },
+        );
+        return normalizeTask(raw);
+      },
+      () => localApi.updateTaskStatus(taskId, status),
+    );
+  },
+
+  async deleteTask(taskId: string): Promise<void> {
+    return withFallback(
+      () => fetchJson<void>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+      () => localApi.deleteTask(taskId),
+    );
+  },
+
+  // ---------------------------------------------------------------------------
+  // Benutzer- & Rollenverwaltung (/api/users)
+  // ---------------------------------------------------------------------------
+  async getUsers(): Promise<UserDto[]> {
+    return withFallback(
+      async () => {
+        if (inMemorySession?.user.role === 'ADMIN') {
+          const list = await fetchJson<Array<Partial<UserDto> & { name?: string }>>('/users');
+          return list.map(normalizeUser);
+        }
+        try {
+          const list = await fetchJson<Array<Partial<UserDto> & { name?: string }>>(
+            '/projects/assignable-users',
+          );
+          return list.map(normalizeUser);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404 && inMemorySession) {
+            return [inMemorySession.user];
+          }
+          throw err;
+        }
+      },
+      () => localApi.getUsers(),
+    );
+  },
+
+  async createUser(dto: UserCreateRequestDto): Promise<UserDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<UserDto> & { name?: string }>('/users', {
+          method: 'POST',
+          body: {
+            ...dto,
+            name: dto.fullName,
+          },
+        });
+        return normalizeUser(raw);
+      },
+      () => localApi.createUser(dto),
+    );
+  },
+
+  async updateUser(userId: string, dto: UserUpdateRequestDto): Promise<UserDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<UserDto> & { name?: string }>(
+          `/users/${encodeURIComponent(userId)}`,
+          {
+            method: 'PUT',
+            body: {
+              ...dto,
+              name: dto.fullName,
+            },
+          },
+        );
+        return normalizeUser(raw);
+      },
+      () => localApi.updateUser(userId, dto),
+    );
+  },
+
+  async toggleUserActive(userId: string): Promise<UserDto> {
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<Partial<UserDto> & { name?: string }>(
+          `/users/${encodeURIComponent(userId)}/toggle-active`,
+          { method: 'PATCH' },
+        );
+        return normalizeUser(raw);
+      },
+      () => localApi.toggleUserActive(userId),
+    );
+  },
+
+  // ---------------------------------------------------------------------------
+  // System / Demo-Reset (/api/demo/reset)
+  // ---------------------------------------------------------------------------
+  async resetDemoData(): Promise<AuthSessionDto | null> {
+    backendOffline = false;
+    return withFallback(
+      async () => {
+        const raw = await fetchJson<AuthSessionDto | undefined>('/demo/reset', {
+          method: 'POST',
+        });
+        if (!raw) {
+          inMemorySession = null;
+          return null;
+        }
+        const session = normalizeSession(raw);
+        inMemorySession = session;
+        return session;
+      },
+      () => {
+        const session = localApi.resetDemoData();
+        inMemorySession = session;
+        return session;
+      },
+    );
   },
 };
 
